@@ -10,6 +10,13 @@ DEFAULTS = {
     "tasa_cetes": "6.25",
     "fecha_inicio": "2027-01-13",
     "mercado_abierto_hasta": "",
+    "mercado_auto": "1",
+    "suspendido": "0",
+    "hora_apertura": "08:30",
+    "hora_cierre": "15:00",
+    "fin_reto": "2027-03-24",
+    "dias_inhabiles": "2027-01-01,2027-02-01,2027-03-15,2027-03-25,2027-03-26",
+    "max_ops_semana": "0",
     "min_justificacion": "15",
 }
 

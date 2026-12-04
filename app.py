@@ -12,7 +12,7 @@ import market
 from logic import (cfg_dict, fnum, portfolio, validate, parse_day,
                    COMPRA, VENTA, CETES_INV, CETES_RET)
 
-TZ = ZoneInfo("America/Monterrey")
+TZ = ZoneInfo("America/Mexico_City")
 st.set_page_config(page_title="Reto de Bolsa · Finanzas", page_icon="📈", layout="wide")
 
 st.markdown("""
@@ -52,15 +52,79 @@ def set_cfg(**kw):
     db.write("config", pd.DataFrame(list(d.items()), columns=["clave", "valor"]))
 
 
-def market_open(cfg):
-    s = cfg.get("mercado_abierto_hasta", "")
-    if not s:
-        return False, None
+def _hm(s, default):
     try:
-        until = dt.datetime.fromisoformat(s)
-    except ValueError:
+        h, m = str(s).split(":")
+        return dt.time(int(h), int(m))
+    except Exception:
+        return default
+
+
+def _inhabiles(cfg):
+    out = set()
+    for x in str(cfg.get("dias_inhabiles", "")).replace(";", ",").split(","):
+        x = x.strip()
+        if x:
+            try:
+                out.add(dt.date.fromisoformat(x))
+            except ValueError:
+                pass
+    return out
+
+
+def _dia_habil(cfg, d):
+    inicio, fin = parse_day(cfg["fecha_inicio"]), parse_day(cfg["fin_reto"])
+    return d.weekday() < 5 and d not in _inhabiles(cfg) and inicio <= d <= fin
+
+
+def market_open(cfg):
+    """(abierto, hasta). Manda la campana manual del docente; luego la suspensión; luego el horario BMV."""
+    t = now()
+    s = cfg.get("mercado_abierto_hasta", "")
+    if s:
+        try:
+            until = dt.datetime.fromisoformat(s)
+            if t < until:
+                return True, until
+        except ValueError:
+            pass
+    if cfg.get("suspendido") == "1" or cfg.get("mercado_auto") != "1":
         return False, None
-    return now() < until, until
+    ap, ci = _hm(cfg["hora_apertura"], dt.time(8, 30)), _hm(cfg["hora_cierre"], dt.time(15, 0))
+    if _dia_habil(cfg, t.date()) and ap <= t.time() < ci:
+        return True, dt.datetime.combine(t.date(), ci, tzinfo=TZ)
+    return False, None
+
+
+def next_open(cfg):
+    """Texto de la próxima apertura automática, o None."""
+    if cfg.get("suspendido") == "1" or cfg.get("mercado_auto") != "1":
+        return None
+    t = now()
+    ap = _hm(cfg["hora_apertura"], dt.time(8, 30))
+    dias = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
+    inicio = parse_day(cfg["fecha_inicio"])
+    if inicio > t.date():
+        d = inicio
+        while not _dia_habil(cfg, d) and d <= parse_day(cfg["fin_reto"]):
+            d += dt.timedelta(days=1)
+        if _dia_habil(cfg, d):
+            return f"abre el {dias[d.weekday()]} {d.day}/{d.month} a las {ap.strftime('%H:%M')}"
+        return None
+    for k in range(0, 15):
+        d = t.date() + dt.timedelta(days=k)
+        if _dia_habil(cfg, d) and (k > 0 or t.time() < ap):
+            cuando = "hoy" if k == 0 else ("mañana" if k == 1 else f"el {dias[d.weekday()]} {d.day}")
+            return f"abre {cuando} a las {ap.strftime('%H:%M')}"
+    return None
+
+
+def ops_semana(ops):
+    if ops.empty:
+        return 0
+    hoy = now().date()
+    lunes = hoy - dt.timedelta(days=hoy.weekday())
+    return int((pd.to_datetime(ops["fecha"]).dt.date >= lunes).sum())
 
 
 def ranking(D, prices):
@@ -159,10 +223,19 @@ def view_alumno(D, user):
 def operar(D, user, s, prices, source, failed, abierto, until):
     cfg = D["cfg"]
     if not abierto:
-        st.warning("El mercado está cerrado. Solo se opera durante la campana de apertura de cada clase. "
-                   "Mientras, revisa la pestaña Mercado para preparar tus decisiones.")
+        prox = next_open(cfg)
+        st.warning("El mercado está cerrado" + (f": {prox}." if prox else ".") +
+                   " Se opera de lunes a viernes en horario de la BMV. Mientras, revisa la pestaña Mercado para preparar tus decisiones.")
         return
-    st.success(f"Campana de apertura: puedes operar hasta las {until.strftime('%H:%M')} h.")
+    st.success(f"Mercado abierto: puedes operar hasta las {until.strftime('%H:%M')} h.")
+    tope = int(fnum(cfg.get("max_ops_semana", 0)))
+    mis_ops = D["ops"][D["ops"]["usuario"] == user["usuario"]]
+    hechas = ops_semana(mis_ops)
+    if tope:
+        st.caption(f"Operaciones esta semana: {hechas} de {tope}.")
+        if hechas >= tope:
+            st.info("Ya usaste tus operaciones de esta semana. El lunes se reinicia el contador.")
+            return
     n = st.session_state.get("op_n", 0)  # cambia tras cada operación para limpiar los campos
     tipo = st.radio("¿Qué quieres hacer?", ["Comprar acciones", "Vender acciones", "Invertir en CETES", "Retirar CETES"],
                     horizontal=True, key=f"tipo_{n}")
@@ -271,7 +344,7 @@ def reglas(cfg):
     st.markdown(f"""
 - Empiezas con **{money(fnum(cfg['capital_inicial']))}** virtuales. El reto es individual.
 - Puedes comprar las emisoras de la lista y **CETES a 28 días** (tasa vigente {fnum(cfg['tasa_cetes']):.2f}% anual). Lo que no inviertes queda en efectivo, sin rendimiento.
-- Solo se opera durante la **campana de apertura** de cada miércoles.
+- Se opera de **lunes a viernes de {cfg['hora_apertura']} a {cfg['hora_cierre']} h** (horario de la BMV, hora del centro). Fines de semana y días inhábiles, cerrado. El reto termina el {cfg['fin_reto']}.
 - Cada compra o venta de acciones paga **{fnum(cfg['comision_pct']):.2f}% de comisión**.
 - Máximo **{fnum(cfg['limite_emisora_pct']):.0f}%** de tu portafolio en una sola emisora.
 - Toda operación necesita una **justificación**: tu bitácora cuenta más que la suerte.
@@ -289,18 +362,34 @@ def view_admin(D):
     store = db.get_store()
     if store.kind == "local":
         st.caption("Modo de prueba: los datos se guardan en archivos locales, no en Google Sheets.")
-    t1, t2, t3, t4, t5, t6 = st.tabs(["Campana", "Tabla de posiciones", "Alumnos", "Emisoras y precios", "Ajustes", "Bitácoras"])
+    t1, t2, t3, t4, t5, t6 = st.tabs(["Mercado", "Tabla de posiciones", "Alumnos", "Emisoras y precios", "Ajustes", "Bitácoras"])
     with t1:
         if abierto:
             st.success(f"Mercado ABIERTO hasta las {until.strftime('%H:%M')} h.")
-            if st.button("Cerrar la campana ahora", type="primary"):
-                set_cfg(mercado_abierto_hasta="")
-                st.rerun()
         else:
-            st.error("Mercado CERRADO.")
-            mins = st.number_input("Minutos de la ventana", 1, 60, 10)
-            if st.button("Abrir campana de apertura", type="primary"):
-                set_cfg(mercado_abierto_hasta=(now() + dt.timedelta(minutes=int(mins))).isoformat())
+            prox = next_open(cfg)
+            st.error("Mercado CERRADO" + (f" · {prox}" if prox else "") + ".")
+        auto = st.toggle("Mercado automático (lunes a viernes en horario BMV)", value=cfg.get("mercado_auto") == "1")
+        if auto != (cfg.get("mercado_auto") == "1"):
+            set_cfg(mercado_auto="1" if auto else "0")
+            st.rerun()
+        if cfg.get("suspendido") == "1":
+            st.warning("El mercado automático está SUSPENDIDO.")
+            if st.button("Reanudar el mercado automático"):
+                set_cfg(suspendido="0")
+                st.rerun()
+        elif st.button("Suspender el mercado (cierra hasta que lo reanudes)"):
+            set_cfg(suspendido="1", mercado_abierto_hasta="")
+            st.rerun()
+        st.markdown("**Abrir en clase o fuera de horario**")
+        c1, c2 = st.columns([1, 2])
+        mins = c1.number_input("Minutos", 1, 600, 10)
+        if c2.button("Abrir ventana de operación ahora"):
+            set_cfg(mercado_abierto_hasta=(now() + dt.timedelta(minutes=int(mins))).isoformat())
+            st.rerun()
+        if cfg.get("mercado_abierto_hasta"):
+            if st.button("Cerrar la ventana manual"):
+                set_cfg(mercado_abierto_hasta="")
                 st.rerun()
         if failed:
             st.warning("Sin precio para: " + ", ".join(failed) + ". Captúralos en Emisoras y precios.")
@@ -360,8 +449,17 @@ def view_admin(D):
             capi = st.number_input("Capital inicial", value=fnum(cfg["capital_inicial"]), step=10000.0)
             com = st.number_input("Comisión por operación (%)", value=fnum(cfg["comision_pct"]), step=0.05, format="%.2f")
             lim = st.number_input("Límite por emisora (% del portafolio)", value=fnum(cfg["limite_emisora_pct"]), step=5.0)
+            fin = st.date_input("Último día para operar", value=parse_day(cfg["fin_reto"]))
+            c1, c2 = st.columns(2)
+            hap = c1.text_input("Hora de apertura (HH:MM)", cfg["hora_apertura"])
+            hci = c2.text_input("Hora de cierre (HH:MM)", cfg["hora_cierre"])
+            inh = st.text_input("Días inhábiles (AAAA-MM-DD separados por comas)", cfg["dias_inhabiles"])
+            tope = st.number_input("Máximo de operaciones por semana por alumno (0 = sin límite)", min_value=0,
+                                   value=int(fnum(cfg["max_ops_semana"])), step=1)
             if st.form_submit_button("Guardar ajustes"):
-                set_cfg(tasa_cetes=tasa, fecha_inicio=ini.isoformat(), capital_inicial=capi, comision_pct=com, limite_emisora_pct=lim)
+                set_cfg(tasa_cetes=tasa, fecha_inicio=ini.isoformat(), capital_inicial=capi, comision_pct=com,
+                        limite_emisora_pct=lim, fin_reto=fin.isoformat(), hora_apertura=hap.strip(),
+                        hora_cierre=hci.strip(), dias_inhabiles=inh.strip(), max_ops_semana=int(tope))
                 st.success("Ajustes guardados.")
         st.caption("Si cambias la tasa de CETES, aplica a las inversiones nuevas; las que ya existen conservan su tasa.")
     with t6:
@@ -408,6 +506,9 @@ def main():
         st.markdown(f"Mercado: <span class='{'abierto' if abierto else 'cerrado'}'>"
                     f"{'ABIERTO hasta ' + until.strftime('%H:%M') if abierto else 'CERRADO'}</span>",
                     unsafe_allow_html=True)
+        nxt = None if abierto else next_open(D["cfg"])
+        if nxt:
+            st.caption(nxt.capitalize())
         if st.button("Actualizar"):
             db.read.clear()
             st.rerun()
