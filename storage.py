@@ -26,6 +26,23 @@ def _secrets():
         return {}
 
 
+def _num(x):
+    """Convierte a número aunque venga como texto con formato ("1,853.70", "1853,7", "$1,853.70")."""
+    if isinstance(x, (int, float)):
+        return float(x)
+    s = str(x).strip().replace("$", "").replace(" ", "")
+    if not s:
+        return 0.0
+    if "," in s and "." in s:
+        s = s.replace(",", "") if s.rfind(".") > s.rfind(",") else s.replace(".", "").replace(",", ".")
+    elif "," in s:
+        s = s.replace(",", ".") if len(s.split(",")[-1]) != 3 else s.replace(",", "")
+    try:
+        return float(s)
+    except ValueError:
+        return 0.0
+
+
 def _clean(name, df):
     cols = TABLES[name]
     for c in cols:
@@ -34,7 +51,7 @@ def _clean(name, df):
     df = df[cols].copy()
     for c in cols:
         if c in NUMERIC:
-            df[c] = pd.to_numeric(df[c], errors="coerce").fillna(0.0)
+            df[c] = df[c].map(_num)
         else:
             df[c] = df[c].fillna("").astype(str)
     return df
@@ -82,10 +99,14 @@ class SheetsStore:
             self.ws[name] = ws
 
     def read(self, name):
-        values = self.ws[name].get_all_values()
+        from gspread.utils import ValueRenderOption
+        values = self.ws[name].get_all_values(value_render_option=ValueRenderOption.unformatted)
         if not values:
             return _clean(name, pd.DataFrame(columns=TABLES[name]))
         df = pd.DataFrame(values[1:], columns=values[0])
+        for c in df.columns:
+            if c not in NUMERIC:
+                df[c] = df[c].map(lambda v: str(int(v)) if isinstance(v, float) and v.is_integer() else str(v))
         return _clean(name, df)
 
     def append(self, name, row):

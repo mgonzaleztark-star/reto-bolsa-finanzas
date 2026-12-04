@@ -125,7 +125,9 @@ def view_alumno(D, user):
     m[2].metric("Acciones", money(s["acciones"]))
     m[3].metric("CETES", money(s["cetes"]))
 
-    t1, t2, t3, t4, t5 = st.tabs(["Mi portafolio", "Operar", "Mi bitácora", "Tabla de posiciones", "Reglas"])
+    t1, t2, t0, t3, t4, t5 = st.tabs(["Mi portafolio", "Operar", "Mercado", "Mi bitácora", "Tabla de posiciones", "Reglas"])
+    with t0:
+        mercado(D, prices)
     with t1:
         if s["posiciones"].empty:
             st.info("Aún no tienes acciones. Cuando la campana de apertura esté abierta, ve a la pestaña Operar.")
@@ -157,31 +159,56 @@ def view_alumno(D, user):
 def operar(D, user, s, prices, source, failed, abierto, until):
     cfg = D["cfg"]
     if not abierto:
-        st.warning("El mercado está cerrado. Solo se opera durante la campana de apertura de cada clase.")
+        st.warning("El mercado está cerrado. Solo se opera durante la campana de apertura de cada clase. "
+                   "Mientras, revisa la pestaña Mercado para preparar tus decisiones.")
         return
     st.success(f"Campana de apertura: puedes operar hasta las {until.strftime('%H:%M')} h.")
-    tipo = st.radio("¿Qué quieres hacer?", ["Comprar acciones", "Vender acciones", "Invertir en CETES", "Retirar CETES"], horizontal=True)
+    n = st.session_state.get("op_n", 0)  # cambia tras cada operación para limpiar los campos
+    tipo = st.radio("¿Qué quieres hacer?", ["Comprar acciones", "Vender acciones", "Invertir en CETES", "Retirar CETES"],
+                    horizontal=True, key=f"tipo_{n}")
     emis = D["emisoras"]
     label = {r["emisora"]: f"{r['emisora']} · {r['nombre']}" for _, r in emis.iterrows()}
-    with st.form("f_op", clear_on_submit=True):
-        emisora, titulos, monto, precio = None, 0, 0.0, None
-        if tipo in ("Comprar acciones", "Vender acciones"):
-            opciones = list(label) if tipo == "Comprar acciones" else s["posiciones"]["emisora"].tolist()
-            if not opciones:
-                st.info("No tienes acciones para vender.")
-            emisora = st.selectbox("Emisora", opciones, format_func=lambda e: label.get(e, e))
-            precio = prices.get(emisora) if emisora else None
-            if emisora:
-                st.caption(f"Precio: {money(precio) if precio else 'sin dato'} · fuente: {source.get(emisora, '—')}")
-            titulos = st.number_input("Títulos", min_value=0, step=1)
-        elif tipo == "Invertir en CETES":
-            st.caption(f"Tasa vigente: {fnum(cfg['tasa_cetes']):.2f}% anual (CETES 28 días). Rinden por día invertido.")
-            monto = st.number_input("Monto a invertir", min_value=0.0, step=1000.0, format="%.2f")
-        else:
-            st.caption(f"Retirarás todo lo que tienes en CETES: {money(s['cetes'])}.")
-        just = st.text_area("Justificación (obligatoria): ¿por qué tomas esta decisión?", max_chars=300)
-        enviar = st.form_submit_button("Enviar operación", type="primary")
-    if enviar:
+    com_pct = fnum(cfg["comision_pct"]) / 100
+    emisora, titulos, monto, precio = None, 0, 0.0, None
+    if tipo in ("Comprar acciones", "Vender acciones"):
+        opciones = list(label) if tipo == "Comprar acciones" else s["posiciones"]["emisora"].tolist()
+        if not opciones:
+            st.info("No tienes acciones para vender.")
+            return
+        emisora = st.selectbox("Emisora", opciones, format_func=lambda e: label.get(e, e), key=f"emi_{n}")
+        precio = prices.get(emisora)
+        held = s["posiciones"]
+        tenencia = int(held.loc[held["emisora"] == emisora, "titulos"].sum()) if len(held) else 0
+        c1, c2 = st.columns(2)
+        c1.metric("Precio por acción", money(precio) if precio else "sin dato")
+        c2.metric("Ya tienes", f"{tenencia} títulos")
+        st.caption(f"Fuente del precio: {source.get(emisora, '—')}")
+        titulos = st.number_input("Títulos", min_value=0, step=1, key=f"tit_{n}")
+        if precio and titulos:
+            importe = titulos * precio
+            com = importe * com_pct
+            if tipo == "Comprar acciones":
+                st.info(f"Importe {money(importe)} + comisión {money(com)} = **total a pagar {money(importe + com)}**. "
+                        f"Te quedaría {money(s['efectivo'] - importe - com)} en efectivo.")
+            else:
+                st.info(f"Importe {money(importe)} − comisión {money(com)} = **recibirías {money(importe - com)}** en efectivo.")
+        if precio and tipo == "Comprar acciones":
+            lim = fnum(cfg["limite_emisora_pct"]) / 100
+            valor_actual = float(held.loc[held["emisora"] == emisora, "valor"].sum()) if len(held) else 0.0
+            por_limite = max(int((lim * s["total"] - valor_actual) // precio), 0)
+            por_efectivo = max(int(s["efectivo"] // (precio * (1 + com_pct))), 0)
+            st.caption(f"Máximo que puedes comprar: {min(por_limite, por_efectivo)} títulos "
+                       f"(por efectivo {por_efectivo}, por el límite de {lim:.0%} {por_limite}).")
+    elif tipo == "Invertir en CETES":
+        st.caption(f"Tasa vigente: {fnum(cfg['tasa_cetes']):.2f}% anual (CETES 28 días). Rinden por día invertido.")
+        monto = st.number_input("Monto a invertir", min_value=0.0, step=1000.0, format="%.2f", key=f"mon_{n}")
+        if monto:
+            st.info(f"En 28 días generarían unos {money(monto * fnum(cfg['tasa_cetes']) / 100 * 28 / 360)}. "
+                    f"Te quedaría {money(s['efectivo'] - monto)} en efectivo.")
+    else:
+        st.caption(f"Retirarás todo lo que tienes en CETES: {money(s['cetes'])}.")
+    just = st.text_area("Justificación (obligatoria): ¿por qué tomas esta decisión?", max_chars=300, key=f"jus_{n}")
+    if st.button("Enviar operación", type="primary", key=f"env_{n}"):
         abierto, _ = market_open(cfg_dict(db.get_store().read("config")))
         if not abierto:
             st.error("La campana ya cerró. La operación no se registró.")
@@ -194,8 +221,50 @@ def operar(D, user, s, prices, source, failed, abierto, until):
         op.update(id=uuid.uuid4().hex[:10], fecha=now().strftime("%Y-%m-%d %H:%M:%S"),
                   usuario=user["usuario"], justificacion=just.strip())
         db.append("operaciones", op)
+        st.session_state.op_n = n + 1
         st.toast("Operación registrada en tu bitácora.")
         st.rerun()
+
+
+def mercado(D, prices):
+    emis = D["emisoras"]
+    tabla = market.market_table(tuple(sorted(emis["emisora"].tolist())))
+    df = emis.merge(tabla, on="emisora", how="left")
+    df["precio"] = df["emisora"].map(prices).fillna(df["precio"])
+    show = pd.DataFrame({"Emisora": df["emisora"], "Empresa": df["nombre"], "Sector": df["sector"],
+                         "Precio": df["precio"], "Hoy": df["dia"], "Último mes": df["mes"]})
+    st.dataframe(show.style.format({"Precio": lambda v: money(v) if pd.notna(v) else "sin dato",
+                                    "Hoy": lambda v: f"{v:+.2%}" if pd.notna(v) else "—",
+                                    "Último mes": lambda v: f"{v:+.2%}" if pd.notna(v) else "—"})
+                 .map(lambda v: "color:#39FF88" if isinstance(v, float) and v > 0 else
+                      ("color:#FF4D4D" if isinstance(v, float) and v < 0 else ""), subset=["Hoy", "Último mes"]),
+                 use_container_width=True, hide_index=True)
+    st.caption("Precios con retraso de unos 15 minutos. \"Hoy\" compara contra el cierre anterior.")
+    st.markdown("**Gráfica histórica**")
+    c1, c2 = st.columns([3, 2])
+    opciones = ["^MXX"] + emis["emisora"].tolist()
+    nombres = {"^MXX": "Índice S&P/BMV IPC"} | {r["emisora"]: f"{r['emisora']} · {r['nombre']}" for _, r in emis.iterrows()}
+    e = c1.selectbox("Emisora o índice", opciones, format_func=lambda x: nombres.get(x, x), key="graf_e")
+    per = c2.radio("Periodo", ["1mo", "3mo", "6mo", "1y", "2y"], index=2, horizontal=True, key="graf_p",
+                   format_func=lambda x: {"1mo": "1 mes", "3mo": "3 meses", "6mo": "6 meses", "1y": "1 año", "2y": "2 años"}[x])
+    h = market.history(e, per)
+    if h is None or len(h) < 2:
+        st.info("No hay datos históricos para esta emisora en este momento.")
+    else:
+        import altair as alt
+        fmt = (lambda v: f"{v:,.0f} pts") if e.startswith("^") else money
+        cambio = h.iloc[-1] / h.iloc[0] - 1
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Último", fmt(float(h.iloc[-1])), f"{cambio:+.2%} en el periodo")
+        m2.metric("Máximo del periodo", fmt(float(h.max())))
+        m3.metric("Mínimo del periodo", fmt(float(h.min())))
+        g = pd.DataFrame({"Fecha": pd.to_datetime(h.index), "Precio": h.values})
+        chart = alt.Chart(g).mark_line(color="#39FF88", strokeWidth=2).encode(
+            x=alt.X("Fecha:T", title=None),
+            y=alt.Y("Precio:Q", title=None, scale=alt.Scale(zero=False)),
+            tooltip=[alt.Tooltip("Fecha:T", format="%d %b %Y"), alt.Tooltip("Precio:Q", format=",.2f")],
+        ).properties(height=320)
+        st.altair_chart(chart, use_container_width=True)
 
 
 def reglas(cfg):

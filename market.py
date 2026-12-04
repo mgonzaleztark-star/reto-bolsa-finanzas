@@ -109,3 +109,61 @@ def current_prices(emisoras_df, manual_df):
             source[r["emisora"]] = f"Manual ({r['fecha']})"
     failed = [e for e in failed if e not in prices]
     return prices, source, failed
+
+
+def _mock_series(emisora, days):
+    end = dt.date.today()
+    idx = pd.bdate_range(end=end, periods=days)
+    vals = [_mock_price(emisora, d.date()) for d in idx]
+    return pd.Series(vals, index=idx)
+
+
+@st.cache_data(ttl=900, show_spinner="Cargando el mercado…")
+def market_table(emisoras: tuple):
+    """Precio, cambio del día y cambio de 1 mes por emisora."""
+    rows = []
+    if MOCK:
+        closes = {e: _mock_series(e, 25) for e in emisoras}
+    else:
+        import yfinance as yf
+        closes = {}
+        try:
+            data = yf.download([yahoo(e) for e in emisoras], period="1mo", interval="1d",
+                               progress=False, auto_adjust=False, group_by="ticker", threads=True)
+            for e in emisoras:
+                try:
+                    try:
+                        s = data[yahoo(e)]["Close"]
+                    except KeyError:
+                        s = data["Close"]
+                    if isinstance(s, pd.DataFrame):
+                        s = s.iloc[:, 0]
+                    closes[e] = s.dropna()
+                except Exception:
+                    pass
+        except Exception:
+            pass
+    for e in emisoras:
+        s = closes.get(e)
+        if s is None or len(s) < 2:
+            rows.append(dict(emisora=e, precio=None, dia=None, mes=None))
+            continue
+        rows.append(dict(emisora=e, precio=float(s.iloc[-1]), dia=float(s.iloc[-1] / s.iloc[-2] - 1),
+                         mes=float(s.iloc[-1] / s.iloc[0] - 1)))
+    return pd.DataFrame(rows)
+
+
+@st.cache_data(ttl=3600, show_spinner="Cargando la gráfica…")
+def history(emisora: str, period: str):
+    """Serie de precios de cierre para graficar."""
+    days = {"1mo": 22, "3mo": 64, "6mo": 128, "1y": 252, "2y": 504}[period]
+    if MOCK:
+        return _mock_series(emisora, days)
+    try:
+        import yfinance as yf
+        h = yf.download(yahoo(emisora), period=period, interval="1d", progress=False, auto_adjust=False)["Close"]
+        if isinstance(h, pd.DataFrame):
+            h = h.iloc[:, 0]
+        return h.dropna()
+    except Exception:
+        return pd.Series(dtype=float)
