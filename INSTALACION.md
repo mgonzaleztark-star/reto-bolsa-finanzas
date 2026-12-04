@@ -10,8 +10,8 @@ La app vive gratis en **Streamlit Community Cloud** y guarda los datos en una **
 5. Comparte la hoja con el correo de la cuenta de servicio (termina en `iam.gserviceaccount.com`) como **Editor**.
 
 ## 2. Publicar la app
-1. Sube esta carpeta a un repositorio de GitHub (privado está bien).
-2. Entra a https://share.streamlit.io con tu cuenta de GitHub, elige "Create app", el repositorio y el archivo `app.py`.
+1. El repositorio ya existe: https://github.com/mgonzaleztark-star/reto-bolsa-finanzas (privado).
+2. Entra a https://share.streamlit.io con tu cuenta de GitHub (autoriza el acceso a repositorios privados), elige "Create app", el repositorio `reto-bolsa-finanzas`, la rama `main` y el archivo `app.py`.
 3. En **Advanced settings > Secrets** pega el contenido de `.streamlit/secrets.toml.example` con tus datos: contraseña del docente, ID de la hoja y los campos del JSON.
 4. Deploy. La app crea sola las pestañas de la hoja la primera vez.
 
